@@ -67,6 +67,9 @@ func decryptNorm(ks *keystoreV1, normedPassphrase []byte) ([]byte, error) {
 	var res []byte
 	switch ks.Cipher.Function {
 	case cipherAes256Gcm:
+		if ks.Cipher.Params == nil {
+			return nil, errors.New("missing cipher params")
+		}
 		aesCipher, err := aes.NewCipher(decryptionKey)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to create AES cipher")
@@ -95,13 +98,35 @@ func decryptNorm(ks *keystoreV1, normedPassphrase []byte) ([]byte, error) {
 func obtainDecryptionKey(ks *keystoreV1, normedPassphrase []byte) ([]byte, error) {
 	// Decryption key.
 	var decryptionKey []byte
+	// QSC internal review fix (QSC-UP-04): a keystore without a KDF used the
+	// passphrase itself as the AES key, a missing params object panicked, and
+	// unbounded Argon2id parameters from the (possibly imported, untrusted)
+	// file could exhaust memory/CPU or panic inside argon2. Require a bounded KDF.
 	if ks.KDF == nil {
-		decryptionKey = normedPassphrase
+		return nil, errors.New("keystore has no KDF")
 	} else {
 		kdfParams := ks.KDF.Params
+		if kdfParams == nil {
+			return nil, errors.New("missing KDF params")
+		}
 		salt, err := hex.DecodeString(kdfParams.Salt)
 		if err != nil {
 			return nil, errors.New("invalid KDF salt")
+		}
+		if len(salt) < 16 {
+			return nil, errors.New("KDF salt too short")
+		}
+		if kdfParams.DKLen != argon2idKeyLen {
+			return nil, errors.New("invalid KDF dklen")
+		}
+		if kdfParams.T < 1 || kdfParams.T > 64 {
+			return nil, errors.New("invalid KDF t")
+		}
+		if kdfParams.P < 1 || kdfParams.P > 16 {
+			return nil, errors.New("invalid KDF p")
+		}
+		if kdfParams.M < 1 || kdfParams.M > 1<<21 {
+			return nil, errors.New("invalid KDF m")
 		}
 		switch ks.KDF.Function {
 		case algoArgon2id:
